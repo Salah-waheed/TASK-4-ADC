@@ -43,7 +43,6 @@
 
 /* USER CODE BEGIN PV */
 int State = 0;
-int Emergency = 0;    // Emergency flag
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -55,18 +54,25 @@ static void MX_GPIO_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+void Button_Press(void){
+			HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_SET);
+			if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_7) == GPIO_PIN_SET){
+				 HAL_Delay(200);
+				 State = !State; // toggle ON/OFF
+			}
+
+}
 
 void LED_RED(void){
 
-
 	    LCD16X2_Set_Cursor(MyLCD, 1, 1);
-	    LCD16X2_Write_String(MyLCD, "TRAFFIC: RUNNING");
+	    LCD16X2_Write_String(MyLCD, "  TRAFFIC: ");
 	    LCD16X2_Set_Cursor(MyLCD, 2, 1);
 	    LCD16X2_Write_String(MyLCD, "     RED    ");
 
 	 HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_SET);
 
-	 for(int i=0; i<2000; i+=200) { HAL_Delay(200);  if(!State || Emergency) break; }
+	 for(int i=0; i<2000; i+=200) { HAL_Delay(200); Button_Press(); if(!State) break; }
 	  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_RESET);
 	  LCD16X2_Clear(MyLCD);
 }
@@ -75,13 +81,13 @@ void LED_YELLOW(void){
 
 
 	    LCD16X2_Set_Cursor(MyLCD, 1, 1);
-	    LCD16X2_Write_String(MyLCD, "TRAFFIC: RUNNING");
+	    LCD16X2_Write_String(MyLCD, "  TRAFFIC: ");
 	    LCD16X2_Set_Cursor(MyLCD, 2, 1);
 	    LCD16X2_Write_String(MyLCD, "   YELLOW    ");
 
 	HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, GPIO_PIN_SET);
 
-	for(int i=0; i<2000; i+=200) { HAL_Delay(200);  if(!State || Emergency) break;  }
+	for(int i=0; i<2000; i+=200) { HAL_Delay(200); Button_Press(); if(!State) break;  }
 
 	  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, GPIO_PIN_RESET);
 	  LCD16X2_Clear(MyLCD);
@@ -91,13 +97,13 @@ void LED_GREEN(void){
 
 
 	    LCD16X2_Set_Cursor(MyLCD, 1, 1);
-	    LCD16X2_Write_String(MyLCD, "TRAFFIC: RUNNING");
+	    LCD16X2_Write_String(MyLCD, "  TRAFFIC: ");
 	    LCD16X2_Set_Cursor(MyLCD, 2, 1);
 	    LCD16X2_Write_String(MyLCD, "    GREEN   ");
 
 	HAL_GPIO_WritePin(GPIOA, GPIO_PIN_3, GPIO_PIN_SET);
 
-	for(int i=0; i<2000; i+=200) { HAL_Delay(200);  if(!State || Emergency) break;  }
+	for(int i=0; i<2000; i+=200) { HAL_Delay(200); Button_Press();  if(!State) break;  }
 
 	  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_3, GPIO_PIN_RESET);
 	  LCD16X2_Clear(MyLCD);
@@ -107,43 +113,12 @@ void LED_OFF(void){
 
 			  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3, GPIO_PIN_RESET);
 	          LCD16X2_Set_Cursor(MyLCD, 1, 1);
-	          LCD16X2_Write_String(MyLCD, "   TRAFFIC:    ");
+	          LCD16X2_Write_String(MyLCD, "  TRAFFIC:  ");
 	          LCD16X2_Set_Cursor(MyLCD, 2, 1);
 	          LCD16X2_Write_String(MyLCD, "     OFF       ");
 
 
 	  }
-
-void Emergency_Stop(void) {
-    // Force RED ON
-    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_SET);
-    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2|GPIO_PIN_3, GPIO_PIN_RESET);
-
-    LCD16X2_Set_Cursor(MyLCD, 1, 1);
-    LCD16X2_Write_String(MyLCD, "!! EMERGENCY !!");
-    LCD16X2_Set_Cursor(MyLCD, 2, 1);
-    LCD16X2_Write_String(MyLCD, "    RED ONLY    ");
-}
-
-void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
-{
-    if (GPIO_Pin == GPIO_PIN_4)   // ON/OFF button
-    {
-        if (Emergency)
-        {
-            Emergency = 0;  // Clear emergency if active
-        }
-        else
-        {
-            State = !State; // Otherwise toggle traffic ON/OFF
-        }
-    }
-    else if (GPIO_Pin == GPIO_PIN_0) // Emergency button
-    {
-    	if (State)
-        Emergency = 1;   // Activate Emergency
-    }
-}
 
 /* USER CODE END 0 */
 
@@ -179,13 +154,12 @@ int main(void)
   /* USER CODE BEGIN 2 */
 
   LCD16X2_Init(MyLCD);
-  LCD16X2_Clear(MyLCD);
   LCD16X2_Set_Cursor(MyLCD, 1, 1);
-  LCD16X2_Write_String(MyLCD, "Traffic System");
+  LCD16X2_Write_String(MyLCD, "TRAFFIC SYSTEM");
   LCD16X2_Set_Cursor(MyLCD, 2, 1);
-  LCD16X2_Write_String(MyLCD, "   Starting...");
-  HAL_Delay(1000);
-  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_SET);
+  LCD16X2_Write_String(MyLCD, "   STARTING...");
+  HAL_Delay(800);
+  LCD16X2_Clear(MyLCD);
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -196,20 +170,18 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
 
-	    if (Emergency)
-	        {
-	            Emergency_Stop();
-	            if(!Emergency) continue;
-	        }
-	    else if (State) {
-
-	    	LED_RED();
-	    	if(!State || Emergency) continue;
-	    	LED_YELLOW();
-	    	if(!State || Emergency) continue;
-	    	LED_GREEN();
-	    	if(!State || Emergency) continue;
-	    }
+	  Button_Press();
+	   if (State) {
+		   LED_RED();
+	       Button_Press();
+	       if (!State) continue;
+	       LED_YELLOW();
+	       Button_Press();
+	       if (!State) continue;
+	       LED_GREEN();
+	       Button_Press();
+	       if (!State) continue;
+	   }
 	    else
 	          LED_OFF();
   }
@@ -270,23 +242,23 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1|GPIO_PIN_2|GPIO_PIN_3|GPIO_PIN_5, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1|GPIO_PIN_2|GPIO_PIN_3|GPIO_PIN_4, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOB, GPIO_PIN_4|GPIO_PIN_5|GPIO_PIN_6|GPIO_PIN_7
                           |GPIO_PIN_8|GPIO_PIN_9, GPIO_PIN_RESET);
 
-  /*Configure GPIO pins : PA0 PA4 */
-  GPIO_InitStruct.Pin = GPIO_PIN_0|GPIO_PIN_4;
-  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING;
-  GPIO_InitStruct.Pull = GPIO_PULLDOWN;
-  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
-
-  /*Configure GPIO pins : PA1 PA2 PA3 PA5 */
-  GPIO_InitStruct.Pin = GPIO_PIN_1|GPIO_PIN_2|GPIO_PIN_3|GPIO_PIN_5;
+  /*Configure GPIO pins : PA1 PA2 PA3 PA4 */
+  GPIO_InitStruct.Pin = GPIO_PIN_1|GPIO_PIN_2|GPIO_PIN_3|GPIO_PIN_4;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : PA7 */
+  GPIO_InitStruct.Pin = GPIO_PIN_7;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
   /*Configure GPIO pins : PB4 PB5 PB6 PB7
@@ -297,13 +269,6 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
-
-  /* EXTI interrupt init*/
-  HAL_NVIC_SetPriority(EXTI0_IRQn, 1, 0);
-  HAL_NVIC_EnableIRQ(EXTI0_IRQn);
-
-  HAL_NVIC_SetPriority(EXTI4_IRQn, 0, 0);
-  HAL_NVIC_EnableIRQ(EXTI4_IRQn);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
