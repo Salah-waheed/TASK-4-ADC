@@ -22,16 +22,24 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "../../ECUAL/LCD16X2/LCD16X2.h"
+#include "stdio.h"
+#include <string.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+typedef enum {
+    NORMAL_MODE,
+    OFF_MODE,
+    EMERGENCY_MODE
+} TrafficMode_t;
 
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 #define MyLCD LCD16X2_1
+#define ADC_MAX 4096
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -40,85 +48,156 @@
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
+ADC_HandleTypeDef hadc1;
+
+TIM_HandleTypeDef htim1;
+TIM_HandleTypeDef htim3;
 
 /* USER CODE BEGIN PV */
-int State = 0;
+TrafficMode_t current_mode = OFF_MODE;
+volatile uint16_t adc_val_raw = 0;
+volatile uint8_t adc_val_4bit = 0;
+char lcdbuf[17];
+uint8_t LED_State = 1;
+uint8_t blink_counter = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
+static void MX_TIM3_Init(void);
+static void MX_TIM1_Init(void);
+static void MX_ADC1_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-void Button_Press(void){
-			HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_SET);
-			if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_7) == GPIO_PIN_SET){
-				 HAL_Delay(200);
-				 State = !State; // toggle ON/OFF
-			}
+void Motor_SetDuty(uint8_t duty_percent)
+{
+    uint32_t arr = __HAL_TIM_GET_AUTORELOAD(&htim1); // PWM period
+    uint32_t ccr = (arr + 1) * (100 - duty_percent) / 100;   // duty%
+    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, ccr);
+}
+void LCD_UpdateVoltage(uint32_t adc_val_raw)
+{
+    // Convert ADC value to millivolts (0–3300 mV)
+    uint32_t mV    = (adc_val_raw * 3300U) / 4095U;
+    uint32_t volts = mV / 1000U;
+    uint32_t centi = (mV % 1000U) / 10U;  // two decimals
+
+    // Format into buffer
+    snprintf(lcdbuf, sizeof(lcdbuf),
+             "Volt:%u.%02u V", volts, centi);
+
+    // Ensure old characters are cleared
+    size_t len = strlen(lcdbuf);
+    if (len < 16) {
+        memset(&lcdbuf[len], ' ', 16 - len);
+        lcdbuf[16] = '\0';
+    }
+
+    // Display on LCD
+    LCD16X2_Set_Cursor(MyLCD, 1, 0);
+    LCD16X2_Write_String(MyLCD, lcdbuf);
+}
+void LCD_UpdateStatus(void)
+{
+    LCD16X2_Clear(MyLCD);
+    LCD16X2_Set_Cursor(MyLCD, 0, 0);
+    switch (current_mode)
+    {
+        case OFF_MODE: LCD16X2_Write_String(MyLCD,"Traffic: STOPPED"); Motor_SetDuty(0); LCD_UpdateVoltage(adc_val_raw); break;
+        case NORMAL_MODE:LCD16X2_Write_String(MyLCD,"Traffic: RUNNING"); Motor_SetDuty(50); LCD_UpdateVoltage(adc_val_raw); break;
+        case EMERGENCY_MODE:LCD16X2_Write_String(MyLCD,"Traffic:EMERGENCY"); Motor_SetDuty(75); LCD_UpdateVoltage(adc_val_raw); break;
+    }
+}
+
+
+
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+    if (GPIO_Pin == GPIO_PIN_4) { // EXTI0 - Toggle ON/OFF mode
+        if (current_mode == NORMAL_MODE) {
+            current_mode = OFF_MODE;
+        } else {
+            current_mode = NORMAL_MODE;
+        }
+
+        blink_counter = 0;
+        LED_State = 1;
+        LCD_UpdateStatus();
+
+    } else if (GPIO_Pin == GPIO_PIN_5) { // EXTI1 - Emergency Stop
+    	if (current_mode == NORMAL_MODE) {
+            current_mode = EMERGENCY_MODE;
+            blink_counter = 0;
+            LED_State = 1;
+            LCD_UpdateStatus();
+        }
+    }
+}
+
+
+
+void normal_mode(void)
+{
+	blink_counter++;
+	    if (blink_counter > 8) // 4 blinks (0.5s ON/OFF)
+	    {
+	    	blink_counter = 1; // reset counter for next LED
+	    	LED_State++;
+	        if (LED_State > 3)
+	        	LED_State = 1;
+	    }
+    // Turn off all LEDs first to ensure correct state
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3, GPIO_PIN_RESET);
+
+    switch(LED_State) {
+    		        case 1: // Red LED
+    		        	HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, (blink_counter % 2) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    		                break;
+    		        case 2: // Yellow LED
+    		        	HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, (blink_counter % 2) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    		        	    break;
+    		        case 3: // Green LED
+    		        	HAL_GPIO_WritePin(GPIOA, GPIO_PIN_3, (blink_counter % 2) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    		        		break;
+    		        }
+}
+
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
+	if(htim->Instance == TIM3) {
+		if (current_mode == NORMAL_MODE) {
+		            normal_mode();
+		        }
+		else if (current_mode == EMERGENCY_MODE && LED_State != 0)
+		        {
+		            // Red LED blinking in emergency
+		            HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_1);
+		        }
+		else{
+			HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1|GPIO_PIN_2|GPIO_PIN_3, GPIO_PIN_RESET);
+		}
+		HAL_ADC_Start(&hadc1);
+				    if (HAL_ADC_PollForConversion(&hadc1, 10) == HAL_OK) {
+				        adc_val_raw = HAL_ADC_GetValue(&hadc1);
+				    }
+				    HAL_ADC_Stop(&hadc1);
+
+				    // --- Scale to 4 bits ---
+				    adc_val_4bit = (adc_val_raw >> 8) & 0x0F;
+
+				    // --- Update LEDs ---
+				    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0, (adc_val_4bit & 0x1) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+				    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, (adc_val_4bit & 0x2) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+				    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_2, (adc_val_4bit & 0x4) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+				    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10,(adc_val_4bit & 0x8) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
 
 }
 
-void LED_RED(void){
-
-	    LCD16X2_Set_Cursor(MyLCD, 1, 1);
-	    LCD16X2_Write_String(MyLCD, "  TRAFFIC: ");
-	    LCD16X2_Set_Cursor(MyLCD, 2, 1);
-	    LCD16X2_Write_String(MyLCD, "     RED    ");
-
-	 HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_SET);
-
-	 for(int i=0; i<2000; i+=200) { HAL_Delay(200); Button_Press(); if(!State) break; }
-	  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_RESET);
-	  LCD16X2_Clear(MyLCD);
-}
-
-void LED_YELLOW(void){
-
-
-	    LCD16X2_Set_Cursor(MyLCD, 1, 1);
-	    LCD16X2_Write_String(MyLCD, "  TRAFFIC: ");
-	    LCD16X2_Set_Cursor(MyLCD, 2, 1);
-	    LCD16X2_Write_String(MyLCD, "   YELLOW    ");
-
-	HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, GPIO_PIN_SET);
-
-	for(int i=0; i<2000; i+=200) { HAL_Delay(200); Button_Press(); if(!State) break;  }
-
-	  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, GPIO_PIN_RESET);
-	  LCD16X2_Clear(MyLCD);
-}
-
-void LED_GREEN(void){
-
-
-	    LCD16X2_Set_Cursor(MyLCD, 1, 1);
-	    LCD16X2_Write_String(MyLCD, "  TRAFFIC: ");
-	    LCD16X2_Set_Cursor(MyLCD, 2, 1);
-	    LCD16X2_Write_String(MyLCD, "    GREEN   ");
-
-	HAL_GPIO_WritePin(GPIOA, GPIO_PIN_3, GPIO_PIN_SET);
-
-	for(int i=0; i<2000; i+=200) { HAL_Delay(200); Button_Press();  if(!State) break;  }
-
-	  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_3, GPIO_PIN_RESET);
-	  LCD16X2_Clear(MyLCD);
-}
-
-void LED_OFF(void){
-
-			  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3, GPIO_PIN_RESET);
-	          LCD16X2_Set_Cursor(MyLCD, 1, 1);
-	          LCD16X2_Write_String(MyLCD, "  TRAFFIC:  ");
-	          LCD16X2_Set_Cursor(MyLCD, 2, 1);
-	          LCD16X2_Write_String(MyLCD, "     OFF       ");
-
-
-	  }
 
 /* USER CODE END 0 */
 
@@ -151,15 +230,18 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_TIM3_Init();
+  MX_TIM1_Init();
+  MX_ADC1_Init();
   /* USER CODE BEGIN 2 */
+  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_0, GPIO_PIN_SET);
+  HAL_TIM_Base_Start_IT(&htim3);
 
+  HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
   LCD16X2_Init(MyLCD);
-  LCD16X2_Set_Cursor(MyLCD, 1, 1);
-  LCD16X2_Write_String(MyLCD, "TRAFFIC SYSTEM");
-  LCD16X2_Set_Cursor(MyLCD, 2, 1);
-  LCD16X2_Write_String(MyLCD, "   STARTING...");
-  HAL_Delay(800);
-  LCD16X2_Clear(MyLCD);
+  LCD_UpdateStatus();
+
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -170,20 +252,6 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
 
-	  Button_Press();
-	   if (State) {
-		   LED_RED();
-	       Button_Press();
-	       if (!State) continue;
-	       LED_YELLOW();
-	       Button_Press();
-	       if (!State) continue;
-	       LED_GREEN();
-	       Button_Press();
-	       if (!State) continue;
-	   }
-	    else
-	          LED_OFF();
   }
   /* USER CODE END 3 */
 }
@@ -196,6 +264,7 @@ void SystemClock_Config(void)
 {
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};
   RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+  RCC_PeriphCLKInitTypeDef PeriphClkInit = {0};
 
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
@@ -222,6 +291,179 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
+  PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_ADC;
+  PeriphClkInit.AdcClockSelection = RCC_ADCPCLK2_DIV2;
+  if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
+/**
+  * @brief ADC1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_ADC1_Init(void)
+{
+
+  /* USER CODE BEGIN ADC1_Init 0 */
+
+  /* USER CODE END ADC1_Init 0 */
+
+  ADC_ChannelConfTypeDef sConfig = {0};
+
+  /* USER CODE BEGIN ADC1_Init 1 */
+
+  /* USER CODE END ADC1_Init 1 */
+
+  /** Common config
+  */
+  hadc1.Instance = ADC1;
+  hadc1.Init.ScanConvMode = ADC_SCAN_DISABLE;
+  hadc1.Init.ContinuousConvMode = ENABLE;
+  hadc1.Init.DiscontinuousConvMode = DISABLE;
+  hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;
+  hadc1.Init.DataAlign = ADC_DATAALIGN_RIGHT;
+  hadc1.Init.NbrOfConversion = 1;
+  if (HAL_ADC_Init(&hadc1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Configure Regular Channel
+  */
+  sConfig.Channel = ADC_CHANNEL_6;
+  sConfig.Rank = ADC_REGULAR_RANK_1;
+  sConfig.SamplingTime = ADC_SAMPLETIME_1CYCLE_5;
+  if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN ADC1_Init 2 */
+
+  /* USER CODE END ADC1_Init 2 */
+
+}
+
+/**
+  * @brief TIM1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM1_Init(void)
+{
+
+  /* USER CODE BEGIN TIM1_Init 0 */
+
+  /* USER CODE END TIM1_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+  TIM_OC_InitTypeDef sConfigOC = {0};
+  TIM_BreakDeadTimeConfigTypeDef sBreakDeadTimeConfig = {0};
+
+  /* USER CODE BEGIN TIM1_Init 1 */
+
+  /* USER CODE END TIM1_Init 1 */
+  htim1.Instance = TIM1;
+  htim1.Init.Prescaler = 80 - 1;
+  htim1.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim1.Init.Period = 100 - 1;
+  htim1.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim1.Init.RepetitionCounter = 0;
+  htim1.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE;
+  if (HAL_TIM_Base_Init(&htim1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim1, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  if (HAL_TIM_PWM_Init(&htim1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim1, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sConfigOC.OCMode = TIM_OCMODE_PWM1;
+  sConfigOC.Pulse = 0;
+  sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;
+  sConfigOC.OCNPolarity = TIM_OCNPOLARITY_HIGH;
+  sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;
+  sConfigOC.OCIdleState = TIM_OCIDLESTATE_RESET;
+  sConfigOC.OCNIdleState = TIM_OCNIDLESTATE_RESET;
+  if (HAL_TIM_PWM_ConfigChannel(&htim1, &sConfigOC, TIM_CHANNEL_1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sBreakDeadTimeConfig.OffStateRunMode = TIM_OSSR_DISABLE;
+  sBreakDeadTimeConfig.OffStateIDLEMode = TIM_OSSI_DISABLE;
+  sBreakDeadTimeConfig.LockLevel = TIM_LOCKLEVEL_OFF;
+  sBreakDeadTimeConfig.DeadTime = 0;
+  sBreakDeadTimeConfig.BreakState = TIM_BREAK_DISABLE;
+  sBreakDeadTimeConfig.BreakPolarity = TIM_BREAKPOLARITY_HIGH;
+  sBreakDeadTimeConfig.AutomaticOutput = TIM_AUTOMATICOUTPUT_DISABLE;
+  if (HAL_TIMEx_ConfigBreakDeadTime(&htim1, &sBreakDeadTimeConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM1_Init 2 */
+
+  /* USER CODE END TIM1_Init 2 */
+  HAL_TIM_MspPostInit(&htim1);
+
+}
+
+/**
+  * @brief TIM3 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM3_Init(void)
+{
+
+  /* USER CODE BEGIN TIM3_Init 0 */
+
+  /* USER CODE END TIM3_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+
+  /* USER CODE BEGIN TIM3_Init 1 */
+
+  /* USER CODE END TIM3_Init 1 */
+  htim3.Instance = TIM3;
+  htim3.Init.Prescaler = 8000 - 1;
+  htim3.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim3.Init.Period = 500 -1;
+  htim3.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim3.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim3, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim3, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM3_Init 2 */
+
+  /* USER CODE END TIM3_Init 2 */
+
 }
 
 /**
@@ -242,33 +484,43 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1|GPIO_PIN_2|GPIO_PIN_3|GPIO_PIN_4, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_0|GPIO_PIN_1|GPIO_PIN_2|GPIO_PIN_3, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_4|GPIO_PIN_5|GPIO_PIN_6|GPIO_PIN_7
+  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0|GPIO_PIN_1|GPIO_PIN_2|GPIO_PIN_10
+                          |GPIO_PIN_4|GPIO_PIN_5|GPIO_PIN_6|GPIO_PIN_7
                           |GPIO_PIN_8|GPIO_PIN_9, GPIO_PIN_RESET);
 
-  /*Configure GPIO pins : PA1 PA2 PA3 PA4 */
-  GPIO_InitStruct.Pin = GPIO_PIN_1|GPIO_PIN_2|GPIO_PIN_3|GPIO_PIN_4;
+  /*Configure GPIO pins : PA0 PA1 PA2 PA3 */
+  GPIO_InitStruct.Pin = GPIO_PIN_0|GPIO_PIN_1|GPIO_PIN_2|GPIO_PIN_3;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
-  /*Configure GPIO pin : PA7 */
-  GPIO_InitStruct.Pin = GPIO_PIN_7;
-  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  /*Configure GPIO pins : PA4 PA5 */
+  GPIO_InitStruct.Pin = GPIO_PIN_4|GPIO_PIN_5;
+  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : PB4 PB5 PB6 PB7
+  /*Configure GPIO pins : PB0 PB1 PB2 PB10
+                           PB4 PB5 PB6 PB7
                            PB8 PB9 */
-  GPIO_InitStruct.Pin = GPIO_PIN_4|GPIO_PIN_5|GPIO_PIN_6|GPIO_PIN_7
+  GPIO_InitStruct.Pin = GPIO_PIN_0|GPIO_PIN_1|GPIO_PIN_2|GPIO_PIN_10
+                          |GPIO_PIN_4|GPIO_PIN_5|GPIO_PIN_6|GPIO_PIN_7
                           |GPIO_PIN_8|GPIO_PIN_9;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  /* EXTI interrupt init*/
+  HAL_NVIC_SetPriority(EXTI4_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(EXTI4_IRQn);
+
+  HAL_NVIC_SetPriority(EXTI9_5_IRQn, 1, 0);
+  HAL_NVIC_EnableIRQ(EXTI9_5_IRQn);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
